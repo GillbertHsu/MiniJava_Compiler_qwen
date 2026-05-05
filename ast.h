@@ -53,6 +53,12 @@ struct ASTNode {
     bool is_static = false;
     bool has_curly_braces = false;
 
+    ASTNode() = default;
+    ASTNode(const ASTNode&) = delete;
+    ASTNode& operator=(const ASTNode&) = delete;
+    ASTNode(ASTNode&&) = delete;
+    ASTNode& operator=(ASTNode&&) = delete;
+
     ASTNode* addChild(std::unique_ptr<ASTNode> child);
     std::string nodeTypeName() const;
 };
