@@ -217,6 +217,63 @@ static void test_block_comment_newlines() {
     ASSERT_EQ(l.nextToken().kind, TOK_EOF);
 }
 
+static void test_bare_ampersand_error() {
+    // Bare '&' must return TOK_ERROR, not call exit(1).
+    Lexer l("a & b");
+    Token a = l.nextToken();
+    ASSERT_EQ(a.kind, TOK_IDENT);
+    ASSERT_EQ(a.text, "a");
+    Token err = l.nextToken();
+    ASSERT_EQ(err.kind, TOK_ERROR);
+    ASSERT_EQ(err.text, "&");
+    Token b = l.nextToken();
+    ASSERT_EQ(b.kind, TOK_IDENT);
+    ASSERT_EQ(b.text, "b");
+}
+
+static void test_bare_pipe_error() {
+    // Bare '|' must return TOK_ERROR, not call exit(1).
+    Lexer l("x | y");
+    Token x = l.nextToken();
+    ASSERT_EQ(x.kind, TOK_IDENT);
+    ASSERT_EQ(x.text, "x");
+    Token err = l.nextToken();
+    ASSERT_EQ(err.kind, TOK_ERROR);
+    ASSERT_EQ(err.text, "|");
+    Token y = l.nextToken();
+    ASSERT_EQ(y.kind, TOK_IDENT);
+    ASSERT_EQ(y.text, "y");
+}
+
+static void test_unknown_punctuation_error() {
+    // Unknown punctuation like '@' must return TOK_ERROR.
+    Lexer l("foo @ bar");
+    Token foo = l.nextToken();
+    ASSERT_EQ(foo.kind, TOK_IDENT);
+    ASSERT_EQ(foo.text, "foo");
+    Token err = l.nextToken();
+    ASSERT_EQ(err.kind, TOK_ERROR);
+    ASSERT_EQ(err.text, "@");
+    Token bar = l.nextToken();
+    ASSERT_EQ(bar.kind, TOK_IDENT);
+    ASSERT_EQ(bar.text, "bar");
+}
+
+static void test_embedded_newline_in_string() {
+    // Embedded newline inside a string literal must increment line counter.
+    Lexer l("a \"hello\nworld\" b");
+    Token a = l.nextToken();
+    ASSERT_EQ(a.kind, TOK_IDENT);
+    ASSERT_EQ(a.line, 1);
+    Token s = l.nextToken();
+    ASSERT_EQ(s.kind, TOK_STR_LIT);
+    ASSERT_EQ(s.line, 1);
+    Token b = l.nextToken();
+    ASSERT_EQ(b.kind, TOK_IDENT);
+    ASSERT_EQ(b.text, "b");
+    ASSERT_EQ(b.line, 2);  // line should have advanced past the embedded newline
+}
+
 REGISTER_TEST(test_whitespace_and_comments);
 REGISTER_TEST(test_line_counter);
 REGISTER_TEST(test_keywords_and_identifiers);
@@ -230,5 +287,9 @@ REGISTER_TEST(test_compound_word_boundary);
 REGISTER_TEST(test_lookahead);
 REGISTER_TEST(test_eof);
 REGISTER_TEST(test_block_comment_newlines);
+REGISTER_TEST(test_bare_ampersand_error);
+REGISTER_TEST(test_bare_pipe_error);
+REGISTER_TEST(test_unknown_punctuation_error);
+REGISTER_TEST(test_embedded_newline_in_string);
 
 TEST_MAIN()

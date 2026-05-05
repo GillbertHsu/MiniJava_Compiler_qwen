@@ -178,8 +178,10 @@ Token Lexer::scanString() {
     int startLine = line_;
     size_t start = pos_; // points at opening '"'
     ++pos_;              // skip opening '"'
-    while (pos_ < src_.size() && src_[pos_] != '"')
+    while (pos_ < src_.size() && src_[pos_] != '"') {
+        if (src_[pos_] == '\n') ++line_;
         ++pos_;
+    }
     if (pos_ < src_.size())
         ++pos_; // skip closing '"'
     std::string s = src_.substr(start, pos_ - start);
@@ -205,14 +207,14 @@ Token Lexer::scanPunct() {
         if (c == '>' && c2 == '=') { pos_ += 2; return {OP_GE, ">=", startLine}; }
     }
 
-    // Lone & or | are errors -- abort.
+    // Lone & or | are errors -- return TOK_ERROR, let the parser handle it.
     if (c == '&') {
-        std::fprintf(stderr, "Syntax error at line %d: bare '&'\n", startLine);
-        std::exit(1);
+        ++pos_;
+        return {TOK_ERROR, std::string(1, c), startLine};
     }
     if (c == '|') {
-        std::fprintf(stderr, "Syntax error at line %d: bare '|'\n", startLine);
-        std::exit(1);
+        ++pos_;
+        return {TOK_ERROR, std::string(1, c), startLine};
     }
 
     // One-character tokens.
