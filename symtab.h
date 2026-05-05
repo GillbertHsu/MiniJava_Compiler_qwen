@@ -52,8 +52,8 @@ public:
     MethodTable& methodTable() { return methodTable_; }
     const MethodTable& methodTable() const { return methodTable_; }
 
-    // Access to all owned symbol tables (for transfer to TypeChecker)
-    std::vector<std::unique_ptr<SymbolTable>>& tables() { return tables_; }
+    // Transfer ownership of tables to caller (for TypeChecker)
+    std::vector<std::unique_ptr<SymbolTable>> releaseTables() { return std::move(tables_); }
 
 private:
     ASTNode* root_;
