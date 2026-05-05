@@ -756,6 +756,17 @@ ASTNode* Parser::parsePrimary() {
                 lv->addChild(std::unique_ptr<ASTNode>(idx1));
                 lv->addChild(std::unique_ptr<ASTNode>(idx2));
 
+                if (cur_.kind == DOT) {
+                    advance();
+                    expect(KW_LENGTH);
+
+                    auto el = std::make_unique<ASTNode>();
+                    el->node_type = EXP_LENGTH;
+                    el->line = line;
+                    el->addChild(std::move(lv));
+                    return el.release();
+                }
+
                 auto el = std::make_unique<ASTNode>();
                 el->node_type = EXP_LEFT;
                 el->line = line;
@@ -768,6 +779,17 @@ ASTNode* Parser::parsePrimary() {
             lv->line = line;
             lv->str_val = id;
             lv->addChild(std::unique_ptr<ASTNode>(idx1));
+
+            if (cur_.kind == DOT) {
+                advance();
+                expect(KW_LENGTH);
+
+                auto el = std::make_unique<ASTNode>();
+                el->node_type = EXP_LENGTH;
+                el->line = line;
+                el->addChild(std::move(lv));
+                return el.release();
+            }
 
             auto el = std::make_unique<ASTNode>();
             el->node_type = EXP_LEFT;

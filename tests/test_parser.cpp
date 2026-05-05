@@ -492,6 +492,44 @@ static void test_print() {
     ASSERT_EQ(pn->children[0]->node_type, EXP_TYPE);
 }
 
+static void test_length_on_1d_array() {
+    // a[i].length -> EXP_LENGTH wrapping LEFTVALUE_ONE_ARR
+    Lexer l("class C { public static void main(String[] args) { int x = a[i].length; } }");
+    Parser p(l);
+    ASTNode* root = p.parseProgram();
+
+    ASTNode* mc = root->children[0].get();
+    ASTNode* mm = mc->children[2].get();
+    ASTNode* sl = mm->children[0].get();
+    ASTNode* vd = sl->children[0].get();
+    ASTNode* init = vd->children[1].get();
+    ASTNode* exp = init->children[0].get();
+    ASSERT_EQ(exp->node_type, EXP_LENGTH);
+    ASTNode* lv = exp->children[0].get();
+    ASSERT_EQ(lv->node_type, LEFTVALUE_ONE_ARR);
+    ASSERT_EQ(lv->str_val, "a");
+    ASSERT_EQ(lv->children[0]->node_type, EXP_LEFT); // index: i
+}
+
+static void test_length_on_2d_array() {
+    // a[i][j].length -> EXP_LENGTH wrapping LEFTVALUE_TWO_ARR
+    Lexer l("class C { public static void main(String[] args) { int x = a[i][j].length; } }");
+    Parser p(l);
+    ASTNode* root = p.parseProgram();
+
+    ASTNode* mc = root->children[0].get();
+    ASTNode* mm = mc->children[2].get();
+    ASTNode* sl = mm->children[0].get();
+    ASTNode* vd = sl->children[0].get();
+    ASTNode* init = vd->children[1].get();
+    ASTNode* exp = init->children[0].get();
+    ASSERT_EQ(exp->node_type, EXP_LENGTH);
+    ASTNode* lv = exp->children[0].get();
+    ASSERT_EQ(lv->node_type, LEFTVALUE_TWO_ARR);
+    ASSERT_EQ(lv->str_val, "a");
+    ASSERT_EQ(lv->children.size(), 2u); // two indices
+}
+
 static void test_logical_or_and() {
     Lexer l("class C { public static void main(String[] args) { "
             "boolean x = a || b && c; } }");
@@ -538,5 +576,7 @@ REGISTER_TEST(test_return);
 REGISTER_TEST(test_string_concat);
 REGISTER_TEST(test_print);
 REGISTER_TEST(test_logical_or_and);
+REGISTER_TEST(test_length_on_1d_array);
+REGISTER_TEST(test_length_on_2d_array);
 
 TEST_MAIN()
