@@ -92,6 +92,8 @@ private:
     int curBlock_ = 0;
     IRFunction* curFunc_ = nullptr;
     std::unordered_map<std::string, int> savedVarMap_;
+    std::unordered_map<std::string, DataType> varTypeMap_;
+    std::unordered_map<std::string, DataType> savedVarTypeMap_;
 
     // Method generation
     void generateMethod(ASTNode* methodNode, const std::string& name, DataType retType);
@@ -129,4 +131,7 @@ private:
 
     // Resolve DataType from a TYPE/PRIME_TYPE AST node
     DataType resolveType(ASTNode* typeNode);
+
+    // Determine if an expression AST node represents a String value
+    bool isStringExpr(ASTNode* node);
 };

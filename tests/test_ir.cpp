@@ -426,6 +426,58 @@ static void test_assignment() {
     ASSERT_TRUE(hasConst2);
 }
 
+// --- String concatenation with variables ---
+
+static void test_string_var_concat_uses_str_concat() {
+    IRModule mod = generateIR(
+        "class C { public static void main(String[] args) { "
+        "String s1 = \"hello\"; "
+        "String s2 = \"world\"; "
+        "String s3 = s1 + s2; } }");
+
+    IRFunction& f = mod.functions[0];
+    bool hasStrConcat = false;
+    for (auto& b : f.blocks) {
+        for (auto& instr : b.instrs) {
+            if (instr.op == CALL && instr.label == "__str_concat") hasStrConcat = true;
+        }
+    }
+    ASSERT_TRUE(hasStrConcat);
+}
+
+// --- While CFG predecessor correctness ---
+
+static void test_while_cfg_pred_succ() {
+    IRModule mod = generateIR(
+        "class C { public static void main(String[] args) { "
+        "int i = 0; while (i < 10) { i = i + 1; } } }");
+
+    IRFunction& f = mod.functions[0];
+    int headerIdx = -1, bodyIdx = -1, exitIdx = -1;
+    for (int i = 0; i < (int)f.blocks.size(); i++) {
+        if (f.blocks[i].label == "while_header") headerIdx = i;
+        if (f.blocks[i].label == "while_body") bodyIdx = i;
+        if (f.blocks[i].label == "while_exit") exitIdx = i;
+    }
+    ASSERT_TRUE(headerIdx >= 0);
+    ASSERT_TRUE(bodyIdx >= 0);
+    ASSERT_TRUE(exitIdx >= 0);
+
+    // exit's preds should include header (CBANCH false-branch), not body
+    bool headerInExitPreds = false;
+    for (int p : f.blocks[exitIdx].preds) {
+        if (p == headerIdx) headerInExitPreds = true;
+    }
+    ASSERT_TRUE(headerInExitPreds);
+
+    // header's succs should include exit
+    bool exitInHeaderSuccs = false;
+    for (int s : f.blocks[headerIdx].succs) {
+        if (s == exitIdx) exitInHeaderSuccs = true;
+    }
+    ASSERT_TRUE(exitInHeaderSuccs);
+}
+
 REGISTER_TEST(test_simple_main_generates_function);
 REGISTER_TEST(test_main_param_injection);
 REGISTER_TEST(test_int_constant_emission);
@@ -449,5 +501,7 @@ REGISTER_TEST(test_parseint_generates_call_atoi);
 REGISTER_TEST(test_return_in_method);
 REGISTER_TEST(test_method_params);
 REGISTER_TEST(test_assignment);
+REGISTER_TEST(test_string_var_concat_uses_str_concat);
+REGISTER_TEST(test_while_cfg_pred_succ);
 
 TEST_MAIN()

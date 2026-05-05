@@ -83,6 +83,7 @@ void IRGenerator::generateMethod(ASTNode* methodNode, const std::string& name,
     curBlock_ = 0;
     curFunc_->numParams = 0;
     varMap_.clear();
+    varTypeMap_.clear();
 
     // For main: inject argc, argv params and args = argv + 8
     if (name == "main") {
@@ -316,10 +317,12 @@ void IRGenerator::genStatement(ASTNode* stmt) {
                 && !stmt->children[1]->children.empty()) {
                 int val = genExpression(stmt->children[1]->children[0].get());
                 writeVar(stmt->str_val, val);
+                varTypeMap_[stmt->str_val] = varType;
                 firstInitialized = true;
             } else {
                 int defId = (varType == BOOLEAN) ? getBoolConst(false) : getIntConst(0);
                 writeVar(stmt->str_val, defId);
+                varTypeMap_[stmt->str_val] = varType;
             }
 
             for (size_t i = (firstInitialized ? 2 : 1); i < stmt->children.size(); i++) {
@@ -329,9 +332,11 @@ void IRGenerator::genStatement(ASTNode* stmt) {
                         && !idel->children[0]->children.empty()) {
                         int val = genExpression(idel->children[0]->children[0].get());
                         writeVar(idel->str_val, val);
+                        varTypeMap_[idel->str_val] = varType;
                     } else {
                         int defId = (varType == BOOLEAN) ? getBoolConst(false) : getIntConst(0);
                         writeVar(idel->str_val, defId);
+                        varTypeMap_[idel->str_val] = varType;
                     }
                 }
             }
@@ -349,6 +354,7 @@ void IRGenerator::genIf(ASTNode* ifNode) {
 
     // Snapshot varMap before branches
     savedVarMap_ = varMap_;
+    savedVarTypeMap_ = varTypeMap_;
 
     // Create blocks -- use IDs only to avoid stale pointers
     newBlock("if_then");
@@ -405,6 +411,7 @@ void IRGenerator::genIf(ASTNode* ifNode) {
 
     // Generate else branch
     varMap_ = savedVarMap_;
+    varTypeMap_ = savedVarTypeMap_;
     curBlock_ = elseId;
     genStatement(ifNode->children[2].get());
 
@@ -563,8 +570,8 @@ void IRGenerator::genWhile(ASTNode* whileNode) {
     // Update predecessors/successors using IDs
     curFunc_->blocks[headerId].preds.push_back(bodyEndBlock);
     curFunc_->blocks[bodyEndBlock].succs.push_back(headerId);
-    curFunc_->blocks[exitId].preds.push_back(curBlock_);
-    curFunc_->blocks[curBlock_].succs.push_back(exitId);
+    curFunc_->blocks[exitId].preds.push_back(headerId);
+    curFunc_->blocks[headerId].succs.push_back(exitId);
 
     // Switch to exit block
     curBlock_ = exitId;
@@ -765,12 +772,7 @@ int IRGenerator::genPrimary(ASTNode* node) {
             int left = genExpression(node->children[0].get());
             int right = genExpression(node->children[1].get());
 
-            ASTNode* leftUnwrapped = unwrapExp(node->children[0].get());
-            bool isStringConcat = false;
-            if (leftUnwrapped && leftUnwrapped->node_type == EXP_TYPE
-                && leftUnwrapped->data_type == STRING) {
-                isStringConcat = true;
-            }
+            bool isStringConcat = isStringExpr(node->children[0].get());
 
             if (isStringConcat) {
                 {
@@ -1632,6 +1634,33 @@ std::vector<std::string> IRGenerator::collectWrittenNames(ASTNode* stmt) {
             break;
     }
     return names;
+}
+
+bool IRGenerator::isStringExpr(ASTNode* node) {
+    if (!node) return false;
+    while (node->node_type == EXP_LEFT) {
+        if (!node->children.empty()) node = node->children[0].get();
+        else return false;
+    }
+    switch (node->node_type) {
+        case EXP_TYPE:
+            return node->data_type == STRING;
+        case LEFTVALUE_ID: {
+            auto it = varTypeMap_.find(node->str_val);
+            if (it != varTypeMap_.end()) return it->second == STRING;
+            return false;
+        }
+        case EXP_PLUS:
+            // string concatenation operation -> left operand determines type
+            if (!node->children.empty()) return isStringExpr(node->children[0].get());
+            return false;
+        case METHOD_CALL: {
+            // System.out.println/print don't return String in MiniJava
+            return false;
+        }
+        default:
+            return false;
+    }
 }
 
 int IRGenerator::readVar(const std::string& name) {
