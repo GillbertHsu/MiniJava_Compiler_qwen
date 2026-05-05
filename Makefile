@@ -28,8 +28,12 @@ $(BIN): $(OBJS)
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) -I. -c $< -o $@
 
-tests/test_%: tests/test_%.cpp $(TEST_DEPS_test_%)
-	$(CXX) $(CXXFLAGS) -I. $^ -o $@
+define MAKE_TEST_RULE
+$(1): $(1).cpp $(2)
+	$$(CXX) $$(CXXFLAGS) -I. $$^ -o $$@
+endef
+
+$(foreach tbin,$(TEST_BINS),$(eval $(call MAKE_TEST_RULE,$(tbin),$(TEST_DEPS_$(notdir $(tbin))))))
 
 test: $(TEST_BINS)
 	@for t in $(TEST_BINS); do echo "==> $$t"; ./$$t || exit 1; done
