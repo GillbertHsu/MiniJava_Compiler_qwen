@@ -117,6 +117,7 @@ void IRGenerator::generateMethod(ASTNode* methodNode, const std::string& name,
             addInstr(addInst);
         }
         varMap_["args"] = argsId;
+        varTypeMap_["args"] = STRING;
 
         // Emit STORE_STATIC for static var initializers
         ASTNode* svdl = findStaticVarDeclList();
@@ -250,14 +251,10 @@ void IRGenerator::genStatement(ASTNode* stmt) {
             break;
         case PRINT: {
             int val = genExpression(stmt->children[0].get());
-            ASTNode* unwrapped = unwrapExp(stmt->children[0].get());
-            DataType dt = UNDEFINED;
-            if (unwrapped && unwrapped->node_type == EXP_TYPE) {
-                dt = unwrapped->data_type;
-            }
+            bool isStr = isStringExpr(stmt->children[0].get());
             {
                 IRInstr instr;
-                instr.op = (dt == STRING) ? PRINT_STR : PRINT_INT;
+                instr.op = isStr ? PRINT_STR : PRINT_INT;
                 instr.operands = {val};
                 instr.dst = -1;
                 instr.imm = 0;
@@ -272,14 +269,10 @@ void IRGenerator::genStatement(ASTNode* stmt) {
         }
         case PRINTLN: {
             int val = genExpression(stmt->children[0].get());
-            ASTNode* unwrapped = unwrapExp(stmt->children[0].get());
-            DataType dt = UNDEFINED;
-            if (unwrapped && unwrapped->node_type == EXP_TYPE) {
-                dt = unwrapped->data_type;
-            }
+            bool isStr = isStringExpr(stmt->children[0].get());
             {
                 IRInstr instr;
-                instr.op = (dt == STRING) ? PRINT_STR : PRINT_INT;
+                instr.op = isStr ? PRINT_STR : PRINT_INT;
                 instr.operands = {val};
                 instr.dst = -1;
                 instr.imm = 0;
@@ -1646,6 +1639,13 @@ bool IRGenerator::isStringExpr(ASTNode* node) {
         case EXP_TYPE:
             return node->data_type == STRING;
         case LEFTVALUE_ID: {
+            auto it = varTypeMap_.find(node->str_val);
+            if (it != varTypeMap_.end()) return it->second == STRING;
+            return false;
+        }
+        case LEFTVALUE_ONE_ARR:
+        case LEFTVALUE_TWO_ARR: {
+            // Array element access: look up the element type in varTypeMap_
             auto it = varTypeMap_.find(node->str_val);
             if (it != varTypeMap_.end()) return it->second == STRING;
             return false;
