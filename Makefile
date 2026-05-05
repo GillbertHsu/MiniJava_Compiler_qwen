@@ -6,7 +6,15 @@ OBJS     := $(SRCS:.cpp=.o)
 DEPS     := $(OBJS:.o=.d)
 BIN      := mjc
 
-LIB_OBJS := lexer.o parser.o ast.o symtab.o typecheck.o ir.o regalloc.o codegen.o
+# Per-test object dependencies — each test lists only what it needs
+TEST_DEPS_test_lexer      := lexer.o
+TEST_DEPS_test_ast         := ast.o
+TEST_DEPS_test_parser      := lexer.o ast.o
+TEST_DEPS_test_symtab      := ast.o symtab.o
+TEST_DEPS_test_typecheck   := lexer.o ast.o symtab.o typecheck.o
+TEST_DEPS_test_ir          := lexer.o ast.o symtab.o typecheck.o ir.o
+TEST_DEPS_test_regalloc    := ir.o regalloc.o
+TEST_DEPS_test_codegen     := ir.o regalloc.o codegen.o
 
 TEST_SRCS := $(wildcard tests/test_*.cpp)
 TEST_BINS := $(TEST_SRCS:.cpp=)
@@ -20,7 +28,7 @@ $(BIN): $(OBJS)
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) -I. -c $< -o $@
 
-tests/test_%: tests/test_%.cpp $(LIB_OBJS)
+tests/test_%: tests/test_%.cpp $(TEST_DEPS_test_%)
 	$(CXX) $(CXXFLAGS) -I. $^ -o $@
 
 test: $(TEST_BINS)

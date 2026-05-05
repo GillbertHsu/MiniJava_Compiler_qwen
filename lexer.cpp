@@ -2,7 +2,6 @@
 #include "lexer.h"
 #include <cctype>
 #include <cstdlib>
-#include <cstdio>
 
 Lexer::Lexer(std::string src) : src_(std::move(src)) {}
 
