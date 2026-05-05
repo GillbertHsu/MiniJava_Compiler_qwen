@@ -10,8 +10,7 @@ static bool isIdentChar(char c) {
 }
 
 Token Lexer::nextToken() {
-    if (buf_.empty())
-        buf_.push_back(scanOne());
+    peek(); // ensure buf_ has at least one token (goes through scanOne if needed)
     Token t = std::move(buf_.front());
     buf_.erase(buf_.begin());
     return t;
@@ -30,6 +29,24 @@ const Token& Lexer::peekNext() {
         buf_.push_back(scanOne());
     }
     return buf_[1];
+}
+
+const Token& Lexer::peekAt(int n) {
+    while (static_cast<int>(buf_.size()) <= n)
+        buf_.push_back(scanOne());
+    return buf_[n];
+}
+
+void Lexer::saveLookahead() {
+    saved_buf_ = buf_;
+    saved_pos_ = pos_;
+    saved_line_ = line_;
+}
+
+void Lexer::restoreLookahead() {
+    buf_ = saved_buf_;
+    pos_ = saved_pos_;
+    line_ = saved_line_;
 }
 
 /* ---- private helpers ---- */

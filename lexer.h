@@ -36,11 +36,18 @@ public:
     Token nextToken();
     const Token& peek();
     const Token& peekNext();
+    const Token& peekAt(int n);  // 0-based index into lookahead buffer
+    void saveLookahead();        // save current buffer and pos
+    void restoreLookahead();     // restore saved state
 private:
     std::string src_;
     size_t pos_ = 0;
     int line_ = 1;
     std::vector<Token> buf_;       // prefetched tokens
+    // Saved lookahead state
+    std::vector<Token> saved_buf_;
+    size_t saved_pos_ = 0;
+    int saved_line_ = 1;
     Token scanOne();
     void skipWsAndComments();
     Token scanIdentOrKeyword();

@@ -9,7 +9,7 @@ BIN      := mjc
 # Per-test object dependencies — each test lists only what it needs
 TEST_DEPS_test_lexer      := lexer.o
 TEST_DEPS_test_ast         := ast.o
-TEST_DEPS_test_parser      := lexer.o ast.o
+TEST_DEPS_test_parser      := lexer.o ast.o parser.o
 TEST_DEPS_test_symtab      := ast.o symtab.o
 TEST_DEPS_test_typecheck   := lexer.o ast.o symtab.o typecheck.o
 TEST_DEPS_test_ir          := lexer.o ast.o symtab.o typecheck.o ir.o
