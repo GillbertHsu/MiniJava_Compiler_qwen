@@ -13,7 +13,7 @@ TEST_DEPS_test_parser      := lexer.o ast.o parser.o
 TEST_DEPS_test_symtab      := ast.o symtab.o lexer.o parser.o
 TEST_DEPS_test_typecheck   := lexer.o ast.o parser.o symtab.o typecheck.o
 TEST_DEPS_test_ir          := lexer.o ast.o parser.o symtab.o typecheck.o ir.o
-TEST_DEPS_test_regalloc    := ir.o regalloc.o
+TEST_DEPS_test_regalloc    := ir.o ast.o regalloc.o
 TEST_DEPS_test_codegen     := ir.o regalloc.o codegen.o
 
 TEST_SRCS := $(wildcard tests/test_*.cpp)
