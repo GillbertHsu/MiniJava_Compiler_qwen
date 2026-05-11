@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <string>
 #include <sstream>
-#include <vector>
 
 inline int& test_failures() { static int n = 0; return n; }
 inline int& test_total()    { static int n = 0; return n; }
@@ -32,18 +31,6 @@ inline int& test_total()    { static int n = 0; return n; }
     std::fprintf(stderr, "[ RUN  ] %s\n", #fn); \
     fn(); \
 } while (0)
-
-// Test registration: each test file must call DECLARE_TESTS() exactly once.
-// After that, call REGISTER_TEST(fn) for each test function.
-#define DECLARE_TESTS() \
-    static std::vector<void(*)()> _tests; \
-    static void _register_test(void(*fn)()) { _tests.push_back(fn); } \
-    static void run_all_tests() { for (auto& f : _tests) f(); } \
-    static const int _test_guard = ([]() { \
-        /* no-op, just ensures static init */ return 0; })()
-
-#define REGISTER_TEST(fn) \
-    static const int _reg_##fn = ([]() { _register_test(fn); return 0; })()
 
 #define TEST_MAIN() \
     int main() { \

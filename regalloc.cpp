@@ -6,7 +6,7 @@
 // ── Static constants ────────────────────────────────────────────
 
 const std::vector<Reg> RegisterAllocator::allRegs = {
-    R10, R11, R8, R9, RBX, R12, R13, R14, R15, RSI, RDI
+    R10, R11, R8, R9, RBX, R12, R13, R14, R15
 };
 
 // One clobber node per caller-save register, using negative fake SSA ids
@@ -66,6 +66,22 @@ std::set<Reg> RegisterAllocator::usedCalleeSave() const {
     return calleeSaveUsed_;
 }
 
+std::set<Reg> RegisterAllocator::funcCalleeSave() const {
+    std::set<Reg> result;
+    for (auto& [id, r] : regAssign_) {
+        if (id >= 0 && isCalleeSave(r)) {
+            result.insert(r);
+        }
+    }
+    return result;
+}
+
+bool RegisterAllocator::isLiveInBlock(int ssaId, int blockId) const {
+    auto it = liveIn_.find(blockId);
+    if (it == liveIn_.end()) return false;
+    return it->second.count(ssaId) > 0;
+}
+
 // ── allocate() ──────────────────────────────────────────────────
 
 void RegisterAllocator::allocate(IRFunction& func) {
@@ -79,12 +95,65 @@ void RegisterAllocator::allocate(IRFunction& func) {
     liveIn_.clear();
     liveOut_.clear();
     graph_.clear();
+    calleeSaveOnly_.clear();
 
     if (func.values.empty() && func.blocks.empty()) return;
 
     computeLiveness(func);
     buildInterferenceGraph(func);
+
+    // Debug: dump block structure and liveness
+    if (false) {
+        fprintf(stderr, "DEBUG func=%s blocks=%d\n", func.name.c_str(), (int)func.blocks.size());
+        fprintf(stderr, "DEBUG blocks: %d\n", (int)func.blocks.size());
+        for (int b = 0; b < (int)func.blocks.size(); b++) {
+            fprintf(stderr, "DEBUG block %d: instrs=", b);
+            for (auto& inst : func.blocks[b].instrs) {
+                static const char* opNames[] = {"NOP","CONST_INT","CONST_BOOL","CONST_STR","ADD","SUB","MUL","DIV","NEG",
+                    "CMP_LT","CMP_GT","CMP_LE","CMP_GE","CMP_EQ","CMP_NE","AND","OR","NOT","COPY",
+                    "LOAD_STATIC","STORE_STATIC","ALLOC_ARRAY","ARRAY_LOAD","ARRAY_STORE","ARRAY_LENGTH",
+                    "BRANCH","CBRANCH","PHI","PARAM","CALL","RETURN_VAL","PRINT_INT","PRINT_STR","PRINT_NEWLINE"};
+                int opi = (int)inst.op;
+                const char* opn = opi >= 0 && opi < 33 ? opNames[opi] : "???";
+                fprintf(stderr, "[%s.dst=%d.ops=", opn, inst.dst);
+                for (size_t i = 0; i < inst.operands.size(); i++) {
+                    if (i) fprintf(stderr, ",");
+                    fprintf(stderr, "%d", inst.operands[i]);
+                }
+                fprintf(stderr, "] ");
+            }
+            fprintf(stderr, "| liveIn=");
+            for (int v : liveIn_[b]) fprintf(stderr, "%d ", v);
+            fprintf(stderr, "| liveOut=");
+            for (int v : liveOut_[b]) fprintf(stderr, "%d ", v);
+            fprintf(stderr, "]\n");
+        }
+        fprintf(stderr, "DEBUG calleeSaveOnly: ");
+        for (int v : calleeSaveOnly_) fprintf(stderr, "%d ", v);
+        fprintf(stderr, "\n");
+    }
+
     color(func);
+
+    // Debug: dump register assignments
+    if (func.name == "main") {
+        auto regNameDebug = [](Reg r) -> const char* {
+            switch(r) {
+                case NONE: return "NONE"; case R10: return "R10"; case R11: return "R11";
+                case R8: return "R8"; case R9: return "R9"; case RBX: return "RBX";
+                case R12: return "R12"; case R13: return "R13"; case R14: return "R14";
+                case R15: return "R15"; case RSI: return "RSI"; case RDI: return "RDI";
+                case RAX: return "RAX"; case RCX: return "RCX"; case RDX: return "RDX";
+                default: return "???";
+            }
+        };
+        for (auto& [id, r] : regAssign_) {
+            fprintf(stderr, "DEBUG SSA %d -> %s (csOnly=%d)\n", id, regNameDebug(r), (int)calleeSaveOnly_.count(id));
+        }
+        fprintf(stderr, "DEBUG spills: ");
+        for (auto& [id, s] : spillSlots_) fprintf(stderr, "%d(slot=%d) ", id, s);
+        fprintf(stderr, "\n");
+    }
 
     // Mark spilled values on SSAValue
     for (auto& [id, slot] : spillSlots_) {
@@ -190,14 +259,9 @@ void RegisterAllocator::buildInterferenceGraph(IRFunction& func) {
     int n = (int)func.blocks.size();
     if (n == 0) return;
 
-    const auto& clobbers = callerSaveClobbers();
-
-    // Ensure all SSA values and clobber nodes exist as graph nodes
+    // Ensure all SSA values exist as graph nodes (no clobber nodes)
     for (size_t i = 0; i < func.values.size(); i++) {
         graph_[(int)i];
-    }
-    for (int c : clobbers) {
-        graph_[c];
     }
 
     // Walk each block in reverse, tracking live set
@@ -209,7 +273,6 @@ void RegisterAllocator::buildInterferenceGraph(IRFunction& func) {
         for (size_t i = 0; i < liveInVec.size(); i++) {
             for (size_t j = i + 1; j < liveInVec.size(); j++) {
                 int u = liveInVec[i], v = liveInVec[j];
-                // Only link real SSA values (skip clobber nodes)
                 if (u >= 0 && v >= 0) {
                     graph_[u].insert(v);
                     graph_[v].insert(u);
@@ -219,7 +282,6 @@ void RegisterAllocator::buildInterferenceGraph(IRFunction& func) {
 
         // Walk instructions in reverse, maintaining live set
         std::unordered_set<int> live;
-        // Start with liveOut[b]
         for (int v : liveOut_[b]) {
             live.insert(v);
         }
@@ -228,14 +290,15 @@ void RegisterAllocator::buildInterferenceGraph(IRFunction& func) {
             const auto& instr = instrs[i];
             int dst = instr.dst;
 
-            // If call-like, every live value interferes with all caller-save clobbers
+            // Mark values live across calls as callee-save only.
+            // The `live` set (maintained by the backward walk) precisely captures
+            // everything live AFTER this instruction: values used later in the block
+            // and values carried through from liveOut (which covers loop back-edges).
             if (isCallLike(instr.op)) {
+                std::unordered_set<int> callArgs(instr.operands.begin(), instr.operands.end());
                 for (int lv : live) {
-                    if (lv >= 0) { // only real SSA values
-                        for (int c : clobbers) {
-                            graph_[lv].insert(c);
-                            graph_[c].insert(lv);
-                        }
+                    if (lv >= 0 && callArgs.find(lv) == callArgs.end()) {
+                        calleeSaveOnly_.insert(lv);
                     }
                 }
             }
@@ -248,7 +311,6 @@ void RegisterAllocator::buildInterferenceGraph(IRFunction& func) {
                         graph_[lv].insert(dst);
                     }
                 }
-                // Remove dst from live (it's being redefined here)
                 live.erase(dst);
             }
 
@@ -266,22 +328,9 @@ void RegisterAllocator::color(IRFunction& func) {
     int n = (int)func.values.size();
     if (n == 0) return;
 
-    // Clobber id -> Reg mapping
-    static const std::unordered_map<int, Reg> clobberReg = {
-        {-100, RAX}, {-101, RCX}, {-102, RDX},
-        {-103, RSI}, {-104, RDI}, {-105, R8},
-        {-106, R9},  {-107, R10}, {-108, R11}
-    };
-
-    // Pre-color clobber nodes so their register assignments constrain neighbors
+    // No pre-coloring needed - clobber nodes removed from graph.
+    // Instead, calleeSaveOnly_ tracks which values must use callee-save registers.
     regAssign_.clear();
-    const auto& clobbers = callerSaveClobbers();
-    for (int c : clobbers) {
-        auto it = clobberReg.find(c);
-        if (it != clobberReg.end()) {
-            regAssign_[c] = it->second;
-        }
-    }
 
     // Collect all real SSA nodes
     std::vector<int> nodes;
@@ -289,33 +338,38 @@ void RegisterAllocator::color(IRFunction& func) {
         nodes.push_back(i);
     }
 
-    // Build degree map (count all neighbors, including clobbers)
+    // Build degree map - only count non-clobber (real SSA) neighbors.
+    // Clobber nodes are pre-colored and don't compete for simplification slots;
+    // they only constrain the color choice at selection time.
     std::unordered_map<int, int> degree;
     for (int v : nodes) {
         int d = 0;
         auto it = graph_.find(v);
         if (it != graph_.end()) {
             for (int nb : it->second) {
-            (void)nb;
-            d++;
-        }
+                if (nb >= 0) { // only count real SSA neighbors
+                    d++;
+                }
+            }
         }
         degree[v] = d;
     }
 
-    // Simplify/Spill stack
-    std::stack<int> stack;
+    // Simplify stack: separate stacks for calleeSaveOnly and others.
+    // calleeSaveOnly nodes are more constrained (only 5 callee-save regs),
+    // so they must be colored FIRST (popped first from their stack).
+    std::stack<int> csStack;    // calleeSaveOnly nodes
+    std::stack<int> otherStack; // non-calleeSaveOnly nodes
 
-    // Repeatedly push non-precolored nodes with degree < K
+    // Repeatedly push nodes with degree < K
     bool progress = true;
     while (progress) {
         progress = false;
         for (int v : nodes) {
-            // Skip if already removed (degree map removed)
             if (degree.find(v) == degree.end()) continue;
             if (degree[v] < K) {
-                stack.push(v);
-                // Decrement neighbors' degrees
+                if (calleeSaveOnly_.count(v) > 0) csStack.push(v);
+                else otherStack.push(v);
                 auto git = graph_.find(v);
                 if (git != graph_.end()) {
                     for (int nb : git->second) {
@@ -330,7 +384,8 @@ void RegisterAllocator::color(IRFunction& func) {
         }
     }
 
-    // Spill: push remaining nodes by descending degree
+    // Remaining nodes (spill candidates): sort by descending degree,
+    // separate calleeSaveOnly from others.
     std::vector<int> remaining;
     for (auto& [v, d] : degree) {
         remaining.push_back(v);
@@ -341,15 +396,12 @@ void RegisterAllocator::color(IRFunction& func) {
               });
 
     for (int v : remaining) {
-        stack.push(v);
+        if (calleeSaveOnly_.count(v) > 0) csStack.push(v);
+        else otherStack.push(v);
     }
 
-    // Select: pop and try to color
-    while (!stack.empty()) {
-        int v = stack.top();
-        stack.pop();
-
-        // Determine which colors are forbidden by already-colored neighbors
+    // Select: color calleeSaveOnly nodes first, then others
+    auto tryColor = [&](int v) {
         std::set<Reg> forbidden;
         auto git = graph_.find(v);
         if (git != graph_.end()) {
@@ -362,27 +414,54 @@ void RegisterAllocator::color(IRFunction& func) {
         }
 
         if (noRegAlloc_) {
-            // Force spill everything
             spillSlots_[v] = spillSlotCount_++;
-            continue;
+            return;
         }
 
-        // Try to find a color from allRegs in biased order
+        bool mustBeCalleeSave = calleeSaveOnly_.count(v) > 0;
         bool colored = false;
-        for (Reg r : allRegs) {
-            if (forbidden.find(r) == forbidden.end()) {
-                regAssign_[v] = r;
-                if (isCalleeSave(r)) {
+
+        static const Reg calleeSaveRegs[] = {RBX, R12, R13, R14, R15};
+        static const Reg callerSaveRegs[] = {R10, R11, R8, R9};
+
+        if (mustBeCalleeSave) {
+            for (Reg r : calleeSaveRegs) {
+                if (forbidden.find(r) == forbidden.end()) {
+                    regAssign_[v] = r;
                     calleeSaveUsed_.insert(r);
+                    colored = true;
+                    break;
                 }
-                colored = true;
-                break;
+            }
+        } else {
+            for (Reg r : callerSaveRegs) {
+                if (forbidden.find(r) == forbidden.end()) {
+                    regAssign_[v] = r;
+                    colored = true;
+                    break;
+                }
+            }
+            if (!colored) {
+                for (Reg r : calleeSaveRegs) {
+                    if (forbidden.find(r) == forbidden.end()) {
+                        regAssign_[v] = r;
+                        calleeSaveUsed_.insert(r);
+                        colored = true;
+                        break;
+                    }
+                }
             }
         }
 
         if (!colored) {
-            // Spill
             spillSlots_[v] = spillSlotCount_++;
         }
+    };
+
+    while (!csStack.empty()) {
+        tryColor(csStack.top()); csStack.pop();
+    }
+    while (!otherStack.empty()) {
+        tryColor(otherStack.top()); otherStack.pop();
     }
 }

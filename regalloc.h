@@ -22,6 +22,8 @@ public:
     int getSpillSlot(int ssaId) const;
     int totalSpillSlots() const;
     std::set<Reg> usedCalleeSave() const;
+    std::set<Reg> funcCalleeSave() const;
+    bool isLiveInBlock(int ssaId, int blockId) const;
 
 private:
     bool noRegAlloc_;
@@ -29,7 +31,7 @@ private:
     std::unordered_map<int, int> spillSlots_;
     int spillSlotCount_ = 0;
     std::set<Reg> calleeSaveUsed_;
-    static constexpr int K = 11;
+    static constexpr int K = 9;
     static const std::vector<Reg> allRegs;
 
     // Liveness
@@ -39,8 +41,10 @@ private:
     std::unordered_map<int, std::unordered_set<int>> liveOut_;
     void computeLiveness(IRFunction& func);
 
-    // Interference graph
+    // Interference graph (only real SSA nodes, no clobber nodes)
     std::unordered_map<int, std::set<int>> graph_;
+    // SSA values that must use callee-save registers (live across a call)
+    std::unordered_set<int> calleeSaveOnly_;
     void buildInterferenceGraph(IRFunction& func);
 
     // Coloring

@@ -7,6 +7,17 @@
 
 DECLARE_TESTS();
 
+static bool labelStartsWith(const std::string& label, const std::string& prefix) {
+    return label.rfind(prefix, 0) == 0;
+}
+
+static int findBlockByPrefix(const std::vector<BasicBlock>& blocks, const std::string& prefix) {
+    for (int i = 0; i < (int)blocks.size(); i++) {
+        if (labelStartsWith(blocks[i].label, prefix)) return i;
+    }
+    return -1;
+}
+
 static IRModule generateIR(const std::string& src) {
     Lexer l(src);
     Parser p(l);
@@ -26,7 +37,7 @@ static void test_simple_main_generates_function() {
     ASSERT_EQ(mod.functions.size(), 1u);
     ASSERT_EQ(mod.functions[0].name, "main");
     ASSERT_EQ(mod.functions[0].blocks.size(), 1u);
-    ASSERT_EQ(mod.functions[0].blocks[0].label, "entry");
+    ASSERT_TRUE(labelStartsWith(mod.functions[0].blocks[0].label, "entry"));
 }
 
 static void test_main_param_injection() {
@@ -118,9 +129,9 @@ static void test_if_generates_blocks() {
     }
     bool hasIfThen = false, hasIfElse = false, hasIfMerge = false;
     for (auto& l : labels) {
-        if (l == "if_then") hasIfThen = true;
-        if (l == "if_else") hasIfElse = true;
-        if (l == "if_merge") hasIfMerge = true;
+        if (labelStartsWith(l, "if_then")) hasIfThen = true;
+        if (labelStartsWith(l, "if_else")) hasIfElse = true;
+        if (labelStartsWith(l, "if_merge")) hasIfMerge = true;
     }
     ASSERT_TRUE(hasIfThen);
     ASSERT_TRUE(hasIfElse);
@@ -152,9 +163,9 @@ static void test_while_generates_blocks() {
     }
     bool hasHeader = false, hasBody = false, hasExit = false;
     for (auto& l : labels) {
-        if (l == "while_header") hasHeader = true;
-        if (l == "while_body") hasBody = true;
-        if (l == "while_exit") hasExit = true;
+        if (labelStartsWith(l, "while_header")) hasHeader = true;
+        if (labelStartsWith(l, "while_body")) hasBody = true;
+        if (labelStartsWith(l, "while_exit")) hasExit = true;
     }
     ASSERT_TRUE(hasHeader);
     ASSERT_TRUE(hasBody);
@@ -453,12 +464,9 @@ static void test_while_cfg_pred_succ() {
         "int i = 0; while (i < 10) { i = i + 1; } } }");
 
     IRFunction& f = mod.functions[0];
-    int headerIdx = -1, bodyIdx = -1, exitIdx = -1;
-    for (int i = 0; i < (int)f.blocks.size(); i++) {
-        if (f.blocks[i].label == "while_header") headerIdx = i;
-        if (f.blocks[i].label == "while_body") bodyIdx = i;
-        if (f.blocks[i].label == "while_exit") exitIdx = i;
-    }
+    int headerIdx = findBlockByPrefix(f.blocks, "while_header");
+    int bodyIdx   = findBlockByPrefix(f.blocks, "while_body");
+    int exitIdx   = findBlockByPrefix(f.blocks, "while_exit");
     ASSERT_TRUE(headerIdx >= 0);
     ASSERT_TRUE(bodyIdx >= 0);
     ASSERT_TRUE(exitIdx >= 0);
@@ -503,5 +511,105 @@ REGISTER_TEST(test_method_params);
 REGISTER_TEST(test_assignment);
 REGISTER_TEST(test_string_var_concat_uses_str_concat);
 REGISTER_TEST(test_while_cfg_pred_succ);
+
+// --- While PHI node operand correctness ---
+
+static void test_while_phi_body_edge_is_decrement_value() {
+    IRModule mod = generateIR(
+        "class C { public static void main(String[] args) { "
+        "int n = 2; "
+        "while (n >= 0) { "
+        "n = n - 1; } } }");
+
+    IRFunction& f = mod.functions[0];
+    int headerIdx = findBlockByPrefix(f.blocks, "while_header");
+    ASSERT_TRUE(headerIdx >= 0);
+
+    // Find the PHI node in while_header
+    bool foundPhi = false;
+    for (auto& instr : f.blocks[headerIdx].instrs) {
+        if (instr.op == PHI) {
+            foundPhi = true;
+
+            // The PHI should have 2 operands: pre-loop value and body value
+            ASSERT_EQ(instr.phiBlocks.size(), 2u);
+
+            // Find which operand is from the body block
+            int bodyOperandIdx = -1;
+            for (size_t i = 0; i < instr.phiBlocks.size(); i++) {
+                if (labelStartsWith(f.blocks[instr.phiBlocks[i]].label, "while_body")) {
+                    bodyOperandIdx = (int)i;
+                    break;
+                }
+            }
+            ASSERT_TRUE(bodyOperandIdx >= 0);
+
+            // The body-edge operand should be the SUB result (n - 1),
+            // which is produced in the while_body block.
+            // Find the SUB instruction in the body.
+            int bodyIdx = findBlockByPrefix(f.blocks, "while_body");
+            ASSERT_TRUE(bodyIdx >= 0);
+
+            int subDst = -1;
+            for (auto& bi : f.blocks[bodyIdx].instrs) {
+                if (bi.op == SUB) subDst = bi.dst;
+            }
+            ASSERT_TRUE(subDst >= 0);
+
+            // The PHI body-edge operand MUST be the SUB result.
+            ASSERT_EQ(instr.operands[bodyOperandIdx], subDst);
+
+            // The pre-loop edge operand must NOT be the same (it's the initial n=2).
+            int preLoopOperandIdx = 1 - bodyOperandIdx;
+            ASSERT_TRUE(instr.operands[preLoopOperandIdx] != instr.operands[bodyOperandIdx]);
+        }
+    }
+    ASSERT_TRUE(foundPhi);
+}
+
+static void test_while_phi_multiple_vars_have_correct_body_edges() {
+    IRModule mod = generateIR(
+        "class C { public static void main(String[] args) { "
+        "int sum = 0; "
+        "int n = 3; "
+        "while (n > 0) { "
+        "sum = sum + n; "
+        "n = n - 1; } } }");
+
+    IRFunction& f = mod.functions[0];
+    int headerIdx = findBlockByPrefix(f.blocks, "while_header");
+    int bodyIdx   = findBlockByPrefix(f.blocks, "while_body");
+    ASSERT_TRUE(headerIdx >= 0);
+    ASSERT_TRUE(bodyIdx >= 0);
+
+    // Collect all PHI nodes in header
+    std::vector<const IRInstr*> phis;
+    for (auto& instr : f.blocks[headerIdx].instrs) {
+        if (instr.op == PHI) phis.push_back(&instr);
+    }
+    // We expect PHI nodes for 'sum' and 'n'
+    ASSERT_EQ(phis.size(), 2u);
+
+    // Collect ADD dst (sum + n) and SUB dst (n - 1) from body
+    int addDst = -1, subDst = -1;
+    for (auto& bi : f.blocks[bodyIdx].instrs) {
+        if (bi.op == ADD) addDst = bi.dst;
+        if (bi.op == SUB) subDst = bi.dst;
+    }
+    ASSERT_TRUE(addDst >= 0);
+    ASSERT_TRUE(subDst >= 0);
+
+    // Each body-edge operand of the PHIs should be either the ADD or SUB result.
+    for (auto* phi : phis) {
+        for (size_t i = 0; i < phi->phiBlocks.size(); i++) {
+            if (labelStartsWith(f.blocks[phi->phiBlocks[i]].label, "while_body")) {
+                ASSERT_TRUE(phi->operands[i] == addDst || phi->operands[i] == subDst);
+            }
+        }
+    }
+}
+
+REGISTER_TEST(test_while_phi_body_edge_is_decrement_value);
+REGISTER_TEST(test_while_phi_multiple_vars_have_correct_body_edges);
 
 TEST_MAIN()

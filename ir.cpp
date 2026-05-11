@@ -23,7 +23,14 @@ IRModule IRGenerator::generate() {
         for (auto& svd : svdl->children) {
             ASTNode* vd = svd->children[0].get();
             if (vd && vd->node_type == VAR_DECL) {
+                // First variable
                 module_.staticVars.push_back(vd->str_val);
+                // Comma-separated variables are in ID_EXP_LIST children
+                for (auto& child : vd->children) {
+                    if (child->node_type == ID_EXP_LIST) {
+                        module_.staticVars.push_back(child->str_val);
+                    }
+                }
             }
         }
     }
@@ -127,16 +134,20 @@ void IRGenerator::generateMethod(ASTNode* methodNode, const std::string& name,
                     ASTNode* vd = svd->children[0].get();
                     if (!vd || vd->node_type != VAR_DECL) continue;
 
-                    ASTNode* initNode = nullptr;
-                    for (auto& child : vd->children) {
-                        if (child->node_type == INIT) {
-                            initNode = child.get();
-                            break;
+                    // Record static var type so isStringExpr() can distinguish String vs int
+                    varTypeMap_[vd->str_val] = resolveType(vd->children[0].get());
+
+                    // Initialize the first variable
+                    {
+                        ASTNode* initNode = nullptr;
+                        for (auto& child : vd->children) {
+                            if (child->node_type == INIT) {
+                                initNode = child.get();
+                                break;
+                            }
                         }
-                    }
-                    if (initNode && !initNode->children.empty()) {
-                        int valId = genExpression(initNode->children[0].get());
-                        {
+                        if (initNode && !initNode->children.empty()) {
+                            int valId = genExpression(initNode->children[0].get());
                             IRInstr st;
                             st.op = STORE_STATIC;
                             st.operands = {valId};
@@ -148,6 +159,35 @@ void IRGenerator::generateMethod(ASTNode* methodNode, const std::string& name,
                             st.falseBlock = -1;
                             st.targetBlock = -1;
                             addInstr(st);
+                        }
+                    }
+
+                    // Initialize comma-separated variables
+                    for (auto& child : vd->children) {
+                        if (child->node_type == ID_EXP_LIST) {
+                            // Record type for each comma-separated static var
+                            varTypeMap_[child->str_val] = resolveType(vd->children[0].get());
+                            ASTNode* initNode = nullptr;
+                            for (auto& c2 : child->children) {
+                                if (c2->node_type == INIT) {
+                                    initNode = c2.get();
+                                    break;
+                                }
+                            }
+                            if (initNode && !initNode->children.empty()) {
+                                int valId = genExpression(initNode->children[0].get());
+                                IRInstr st;
+                                st.op = STORE_STATIC;
+                                st.operands = {valId};
+                                st.label = child->str_val;
+                                st.dst = -1;
+                                st.imm = 0;
+                                st.phiBlocks.clear();
+                                st.trueBlock = -1;
+                                st.falseBlock = -1;
+                                st.targetBlock = -1;
+                                addInstr(st);
+                            }
                         }
                     }
                 }
@@ -491,12 +531,15 @@ void IRGenerator::genWhile(ASTNode* whileNode) {
     // Switch to header block
     curBlock_ = headerId;
 
-    // Emit PHI nodes for variables written in the loop
+    // Emit PHI nodes for variables written in the loop.
+    // Store (phiInstrIndex, name) so we can back-patch the body-edge operand after the body is generated.
+    struct PhiEntry { int instrIdx; std::string name; };
+    std::vector<PhiEntry> phiEntries;
+
     for (auto& name : writtenNames) {
         auto curIt = varMap_.find(name);
         auto preIt = preLoopVarMap.find(name);
         if (curIt != varMap_.end()) {
-            int curVal = curIt->second;
             int phiId = newSSA(INT, name);
 
             IRInstr phi;
@@ -514,11 +557,14 @@ void IRGenerator::genWhile(ASTNode* whileNode) {
                 phi.operands.push_back(preIt->second);
                 phi.phiBlocks.push_back(preLoopBlock);
             }
-            phi.operands.push_back(curVal);
+            // Body-edge operand will be back-patched after body generation.
+            phi.operands.push_back(-1); // placeholder
             phi.phiBlocks.push_back(bodyId);
 
+            int instrIdx = (int)curFunc_->blocks[headerId].instrs.size();
             addInstr(phi);
             varMap_[name] = phiId;
+            phiEntries.push_back({instrIdx, name});
         }
     }
 
@@ -544,8 +590,27 @@ void IRGenerator::genWhile(ASTNode* whileNode) {
     curBlock_ = bodyId;
     genStatement(whileNode->children[1].get());
 
-    // Back-edge: BRANCH to header
+    // Back-patch PHI body-edge operands with values produced in the body.
+    // Record where the body actually ends (may differ from bodyId if body contains control flow).
     int bodyEndBlock = curBlock_;
+    for (auto& pe : phiEntries) {
+        auto& phi = curFunc_->blocks[headerId].instrs[pe.instrIdx];
+        // Find the body-edge index (the operand whose phiBlocks entry == bodyId)
+        for (size_t i = 0; i < phi.phiBlocks.size(); i++) {
+            if (phi.phiBlocks[i] == bodyId) {
+                auto it = varMap_.find(pe.name);
+                if (it != varMap_.end()) {
+                    phi.operands[i] = it->second;
+                }
+                // Update phiBlocks to point to the actual block emitting the back-edge,
+                // so that emitPhiMoves() matches the predecessor correctly.
+                phi.phiBlocks[i] = bodyEndBlock;
+                break;
+            }
+        }
+    }
+
+    // Back-edge: BRANCH to header
     {
         IRInstr backEdge;
         backEdge.op = BRANCH;
@@ -1274,17 +1339,20 @@ int IRGenerator::genPrimary(ASTNode* node) {
                     return res;
                 }
             } else if (inner->node_type == METHOD_CALL) {
-                int paramIdx = 0;
                 if (!inner->children.empty()) {
                     ASTNode* cel = inner->children[0].get();
                     if (cel && cel->node_type == COMMA_EXP_LIST) {
+                        // Evaluate all arguments first, then emit PARAMs
+                        std::vector<int> argVals;
                         for (auto& arg : cel->children) {
-                            int argVal = genExpression(arg.get());
+                            argVals.push_back(genExpression(arg.get()));
+                        }
+                        for (int ai = 0; ai < (int)argVals.size(); ai++) {
                             {
                                 IRInstr p;
                                 p.op = PARAM;
-                                p.operands = {argVal};
-                                p.imm = paramIdx++;
+                                p.operands = {argVals[ai]};
+                                p.imm = ai;
                                 p.dst = -1;
                                 p.phiBlocks.clear();
                                 p.trueBlock = -1;
@@ -1312,17 +1380,20 @@ int IRGenerator::genPrimary(ASTNode* node) {
                 }
                 return res;
             } else if (inner->node_type == CALL_MAIN) {
-                int paramIdx = 0;
                 if (!inner->children.empty()) {
                     ASTNode* cel = inner->children[0].get();
                     if (cel && cel->node_type == COMMA_EXP_LIST) {
+                        // Evaluate all arguments first, then emit PARAMs
+                        std::vector<int> argVals;
                         for (auto& arg : cel->children) {
-                            int argVal = genExpression(arg.get());
+                            argVals.push_back(genExpression(arg.get()));
+                        }
+                        for (int ai = 0; ai < (int)argVals.size(); ai++) {
                             {
                                 IRInstr p;
                                 p.op = PARAM;
-                                p.operands = {argVal};
-                                p.imm = paramIdx++;
+                                p.operands = {argVals[ai]};
+                                p.imm = ai;
                                 p.dst = -1;
                                 p.phiBlocks.clear();
                                 p.trueBlock = -1;
@@ -1355,18 +1426,21 @@ int IRGenerator::genPrimary(ASTNode* node) {
 
         case METHOD_CALL:
         case CALL_MAIN: {
-            int paramIdx = 0;
             const std::string& calleeName = (node->node_type == CALL_MAIN) ? "main" : node->str_val;
             if (!node->children.empty()) {
                 ASTNode* cel = node->children[0].get();
                 if (cel && cel->node_type == COMMA_EXP_LIST) {
+                    // Evaluate all arguments first, then emit PARAMs
+                    std::vector<int> argVals;
                     for (auto& arg : cel->children) {
-                        int argVal = genExpression(arg.get());
+                        argVals.push_back(genExpression(arg.get()));
+                    }
+                    for (int ai = 0; ai < (int)argVals.size(); ai++) {
                         {
                             IRInstr p;
                             p.op = PARAM;
-                            p.operands = {argVal};
-                            p.imm = paramIdx++;
+                            p.operands = {argVals[ai]};
+                            p.imm = ai;
                             p.dst = -1;
                             p.phiBlocks.clear();
                             p.trueBlock = -1;
@@ -1452,7 +1526,7 @@ int IRGenerator::newSSA(DataType type, const std::string& name) {
 BasicBlock* IRGenerator::newBlock(const std::string& role) {
     BasicBlock block;
     block.id = (int)curFunc_->blocks.size();
-    block.label = role;
+    block.label = role + "_" + std::to_string(block.id);
     curFunc_->blocks.push_back(block);
     return &curFunc_->blocks.back();
 }
@@ -1641,6 +1715,9 @@ bool IRGenerator::isStringExpr(ASTNode* node) {
         case LEFTVALUE_ID: {
             auto it = varTypeMap_.find(node->str_val);
             if (it != varTypeMap_.end()) return it->second == STRING;
+            // Static variables: look up in MethodTable
+            SymbolInfo si;
+            if (methodTable_.lookup(node->str_val, si)) return si.type == STRING;
             return false;
         }
         case LEFTVALUE_ONE_ARR:

@@ -13,8 +13,8 @@ TEST_DEPS_test_parser      := lexer.o ast.o parser.o
 TEST_DEPS_test_symtab      := ast.o symtab.o lexer.o parser.o
 TEST_DEPS_test_typecheck   := lexer.o ast.o parser.o symtab.o typecheck.o
 TEST_DEPS_test_ir          := lexer.o ast.o parser.o symtab.o typecheck.o ir.o
-TEST_DEPS_test_regalloc    := ir.o ast.o regalloc.o
-TEST_DEPS_test_codegen     := ast.o ir.o regalloc.o codegen.o
+TEST_DEPS_test_regalloc    := ir.o ast.o regalloc.o symtab.o
+TEST_DEPS_test_codegen     := ast.o ir.o regalloc.o codegen.o symtab.o
 
 TEST_SRCS := $(wildcard tests/test_*.cpp)
 TEST_BINS := $(TEST_SRCS:.cpp=)
@@ -30,7 +30,7 @@ $(BIN): $(OBJS)
 
 define MAKE_TEST_RULE
 $(1): $(1).cpp $(2)
-	$$(CXX) $$(CXXFLAGS) -I. $$^ -o $$@
+	$$(CXX) $$(CXXFLAGS) -I. -Itests $$^ -o $$@
 endef
 
 $(foreach tbin,$(TEST_BINS),$(eval $(call MAKE_TEST_RULE,$(tbin),$(TEST_DEPS_$(notdir $(tbin))))))

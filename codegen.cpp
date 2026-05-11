@@ -40,11 +40,18 @@ int CodeGenerator::spillOffset(int slotIdx, int numCalleeSave) const {
 }
 
 int CodeGenerator::frameAllocSize(int numSpill, int numCalleeSave) const {
-    // Total: (S+1+P)*8 rounded up to 16-byte boundary.
-    // 8 bytes from pushq %rbp; rest from subq.
-    int total = (numCalleeSave + 1 + numSpill) * 8;
-    int rounded = ((total + 15) / 16) * 16;
-    return rounded - 8;
+    // After pushq %rbp (+ N callee-save pushes), stack offset is (N+1)*8.
+    // subq $X must bring total to a multiple of 16 for ABI compliance.
+    // X = ceil_to_16((N+P)*8) when (N+1)*8 is misaligned,
+    // X = ceil_to_16((N+P)*8) when aligned (same formula works).
+    int need = (numCalleeSave + numSpill) * 8;
+    int rounded = ((need + 15) / 16) * 16;
+    // If no spills and callee-saves already make (N+1)*8 ≡ 8 (mod 16),
+    // we still need subq to fix alignment. Minimum is 8.
+    if (rounded == 0 && numCalleeSave % 2 == 0) {
+        rounded = 8;
+    }
+    return rounded;
 }
 
 // ── loadInto / storeFrom ───────────────────────────────────────
@@ -58,7 +65,7 @@ void CodeGenerator::loadInto(int ssaId, Reg scratch, IRFunction& func,
         }
     } else {
         int slot = ra.getSpillSlot(ssaId);
-        int off = spillOffset(slot, (int)ra.usedCalleeSave().size());
+        int off = spillOffset(slot, (int)ra.funcCalleeSave().size());
         output_ << "  movq " << off << "(%rbp), " << regName(scratch) << "\n";
     }
 }
@@ -73,7 +80,7 @@ void CodeGenerator::storeFrom(Reg src, int dstSsaId, IRFunction& func,
         }
     } else {
         int slot = ra.getSpillSlot(dstSsaId);
-        int off = spillOffset(slot, (int)ra.usedCalleeSave().size());
+        int off = spillOffset(slot, (int)ra.funcCalleeSave().size());
         output_ << "  movq " << regName(src) << ", " << off << "(%rbp)\n";
     }
 }
@@ -150,6 +157,7 @@ void CodeGenerator::emitStrConcat() {
     output_ << "  pushq %rbx\n";
     output_ << "  pushq %r12\n";
     output_ << "  pushq %r13\n";
+    output_ << "  subq $8, %rsp\n";
 
     // Save params: %rdi=str1 -> %rbx, %rsi=str2 -> %r12
     output_ << "  movq %rdi, %rbx\n";
@@ -157,33 +165,29 @@ void CodeGenerator::emitStrConcat() {
 
     // len1 = strlen(str1)
     output_ << "  movq %rbx, %rdi\n";
-    output_ << "  xorl %eax, %eax\n";
     output_ << "  call strlen\n";
     output_ << "  movq %rax, %r13\n";
 
     // len2 = strlen(str2)
     output_ << "  movq %r12, %rdi\n";
-    output_ << "  xorl %eax, %eax\n";
     output_ << "  call strlen\n";
 
     // malloc(len1 + len2 + 1)
     output_ << "  addq %r13, %rax\n";
     output_ << "  leaq 1(%rax), %rdi\n";
-    output_ << "  xorl %eax, %eax\n";
     output_ << "  call malloc\n";
 
     // strcpy(result, str1)
     output_ << "  movq %rax, %rdi\n";
     output_ << "  movq %rbx, %rsi\n";
-    output_ << "  xorl %eax, %eax\n";
     output_ << "  call strcpy\n";
 
     // strcat(result, str2)
     output_ << "  movq %rax, %rdi\n";
     output_ << "  movq %r12, %rsi\n";
-    output_ << "  xorl %eax, %eax\n";
     output_ << "  call strcat\n";
 
+    output_ << "  addq $8, %rsp\n";
     output_ << "  popq %r13\n";
     output_ << "  popq %r12\n";
     output_ << "  popq %rbx\n";
@@ -209,13 +213,13 @@ void CodeGenerator::emitFunction(IRFunction& func) {
 
 void CodeGenerator::emitPrologue(IRFunction& func, const RegisterAllocator& ra) {
     int numSpill = ra.totalSpillSlots();
-    int numCalleeSave = (int)ra.usedCalleeSave().size();
+    int numCalleeSave = (int)ra.funcCalleeSave().size();
     int allocSize = frameAllocSize(numSpill, numCalleeSave);
 
     output_ << "  pushq %rbp\n";
     output_ << "  movq %rsp, %rbp\n";
 
-    for (Reg r : ra.usedCalleeSave()) {
+    for (Reg r : ra.funcCalleeSave()) {
         output_ << "  pushq " << regName(r) << "\n";
     }
 
@@ -225,6 +229,8 @@ void CodeGenerator::emitPrologue(IRFunction& func, const RegisterAllocator& ra) 
 
     static const Reg abiRegs[] = {RDI, RSI, RDX, RCX, R8, R9};
     for (int i = 0; i < func.numParams && i < 6; i++) {
+        // Skip params not live at block 0 (dead/injected but unused)
+        if (!ra.isLiveInBlock(i, 0)) continue;
         Reg home = ra.getRegister(i);
         if (home != NONE && home != abiRegs[i]) {
             output_ << "  movq " << regName(abiRegs[i]) << ", " << regName(home) << "\n";
@@ -240,7 +246,7 @@ void CodeGenerator::emitPrologue(IRFunction& func, const RegisterAllocator& ra) 
 
 void CodeGenerator::emitEpilogue(IRFunction& func, const RegisterAllocator& ra) {
     int numSpill = ra.totalSpillSlots();
-    int numCalleeSave = (int)ra.usedCalleeSave().size();
+    int numCalleeSave = (int)ra.funcCalleeSave().size();
     int allocSize = frameAllocSize(numSpill, numCalleeSave);
 
     if (allocSize > 0) {
@@ -248,7 +254,7 @@ void CodeGenerator::emitEpilogue(IRFunction& func, const RegisterAllocator& ra) 
     }
 
     // Pop callee-saved in reverse order (set is sorted by enum value)
-    auto csSet = ra.usedCalleeSave();
+    auto csSet = ra.funcCalleeSave();
     for (auto it = csSet.rbegin(); it != csSet.rend(); ++it) {
         output_ << "  popq " << regName(*it) << "\n";
     }
@@ -291,17 +297,17 @@ void CodeGenerator::emitPhiMoves(int blockId, int predBlockId, IRFunction& func,
                     output_ << "  movq " << regName(srcReg) << ", " << regName(dstReg) << "\n";
                 } else if (srcReg != NONE) {
                     int dstSlot = ra.getSpillSlot(dst);
-                    int off = spillOffset(dstSlot, (int)ra.usedCalleeSave().size());
+                    int off = spillOffset(dstSlot, (int)ra.funcCalleeSave().size());
                     output_ << "  movq " << regName(srcReg) << ", " << off << "(%rbp)\n";
                 } else if (dstReg != NONE) {
                     int srcSlot = ra.getSpillSlot(src);
-                    int srcOff = spillOffset(srcSlot, (int)ra.usedCalleeSave().size());
+                    int srcOff = spillOffset(srcSlot, (int)ra.funcCalleeSave().size());
                     output_ << "  movq " << srcOff << "(%rbp), " << regName(dstReg) << "\n";
                 } else {
                     int srcSlot = ra.getSpillSlot(src);
                     int dstSlot = ra.getSpillSlot(dst);
-                    int srcOff = spillOffset(srcSlot, (int)ra.usedCalleeSave().size());
-                    int dstOff = spillOffset(dstSlot, (int)ra.usedCalleeSave().size());
+                    int srcOff = spillOffset(srcSlot, (int)ra.funcCalleeSave().size());
+                    int dstOff = spillOffset(dstSlot, (int)ra.funcCalleeSave().size());
                     output_ << "  movq " << srcOff << "(%rbp), %rax\n";
                     output_ << "  movq %rax, " << dstOff << "(%rbp)\n";
                 }
@@ -438,12 +444,9 @@ void CodeGenerator::emitInstr(const IRInstr& instr, IRFunction& func,
         case ALLOC_ARRAY: {
             int sizeSsa = instr.operands[0];
             Reg sizeReg = ra.getRegister(sizeSsa);
-            int numCS = (int)ra.usedCalleeSave().size();
+            int numCS = (int)ra.funcCalleeSave().size();
 
             if (sizeReg != NONE) {
-                if (sizeReg != RCX) {
-                    output_ << "  movq " << regName(sizeReg) << ", %rcx\n";
-                }
                 if (sizeReg != RDI) {
                     output_ << "  movq " << regName(sizeReg) << ", %rdi\n";
                 }
@@ -451,19 +454,28 @@ void CodeGenerator::emitInstr(const IRInstr& instr, IRFunction& func,
                 int slot = ra.getSpillSlot(sizeSsa);
                 int off = spillOffset(slot, numCS);
                 output_ << "  movq " << off << "(%rbp), %rdi\n";
-                output_ << "  movq " << off << "(%rbp), %rcx\n";
             }
 
+            // rdi = (size+1)*8  (bytes for malloc)
             output_ << "  addq $1, %rdi\n";
             output_ << "  shlq $3, %rdi\n";
-            output_ << "  xorl %eax, %eax\n";
-            output_ << "  call malloc\n";
 
-            // Write length header using %rcx (= original size)
-            output_ << "  movq %rcx, %rdx\n";
-            output_ << "  addq $1, %rdx\n";
-            output_ << "  shlq $3, %rdx\n";
-            output_ << "  movq %rdx, (%rax)\n";
+            // Save caller-save allocatable registers, then byte size, align stack
+            output_ << "  pushq %r10\n  pushq %r11\n  pushq %r8\n  pushq %r9\n";
+            output_ << "  pushq %rdi\n";
+            output_ << "  subq $8, %rsp\n";
+            output_ << "  movq 8(%rsp), %rdi\n";
+            output_ << "  call malloc\n";
+            output_ << "  addq $8, %rsp\n";
+            output_ << "  popq %rcx\n";
+            output_ << "  popq %r9\n  popq %r8\n  popq %r11\n  popq %r10\n";
+
+            // rcx = element count recovered from byte size: (bytes/8) - 1
+            output_ << "  shrq $3, %rcx\n";
+            output_ << "  decq %rcx\n";
+
+            // Write length header
+            output_ << "  movq %rcx, (%rax)\n";
             output_ << "  addq $8, %rax\n";
             storeFrom(RAX, instr.dst, func, ra);
             break;
@@ -493,6 +505,10 @@ void CodeGenerator::emitInstr(const IRInstr& instr, IRFunction& func,
         }
 
         case BRANCH: {
+            // Emit phi edge saves before the jump if target has PHI nodes.
+            if (blockHasPhi(instr.targetBlock, func)) {
+                emitPhiMoves(instr.targetBlock, curBlockId, func, ra);
+            }
             output_ << "  jmp " << blockLabel(func, instr.targetBlock) << "\n";
             break;
         }
@@ -501,25 +517,17 @@ void CodeGenerator::emitInstr(const IRInstr& instr, IRFunction& func,
             loadInto(instr.operands[0], RAX, func, ra);
             output_ << "  testq %rax, %rax\n";
 
-            bool trueHasPhi = blockHasPhi(instr.trueBlock, func);
-            bool falseHasPhi = blockHasPhi(instr.falseBlock, func);
-
-            if (!trueHasPhi && !falseHasPhi) {
-                output_ << "  jne " << blockLabel(func, instr.trueBlock) << "\n";
-                output_ << "  jmp " << blockLabel(func, instr.falseBlock) << "\n";
-            } else {
-                if (trueHasPhi) {
-                    output_ << "  jne .L" << func.name << "_phi_true_" << instr.trueBlock << "\n";
-                } else {
-                    output_ << "  jne " << blockLabel(func, instr.trueBlock) << "\n";
-                }
-
-                if (falseHasPhi) {
-                    output_ << "  jmp .L" << func.name << "_phi_false_" << instr.falseBlock << "\n";
-                } else {
-                    output_ << "  jmp " << blockLabel(func, instr.falseBlock) << "\n";
-                }
+            // Emit phi edge saves inline before each branch.
+            if (blockHasPhi(instr.trueBlock, func)) {
+                emitPhiMoves(instr.trueBlock, curBlockId, func, ra);
             }
+            output_ << "  jne " << blockLabel(func, instr.trueBlock) << "\n";
+
+            if (blockHasPhi(instr.falseBlock, func)) {
+                emitPhiMoves(instr.falseBlock, curBlockId, func, ra);
+            }
+            // False path falls through or jumps.
+            output_ << "  jmp " << blockLabel(func, instr.falseBlock) << "\n";
             break;
         }
 
@@ -543,7 +551,10 @@ void CodeGenerator::emitInstr(const IRInstr& instr, IRFunction& func,
                 loadInto(instr.operands[0], RDI, func, ra);
             }
 
+            // Save caller-save allocatable registers around the call
+            output_ << "  pushq %r10\n  pushq %r11\n  pushq %r8\n  pushq %r9\n";
             output_ << "  call " << instr.label << "\n";
+            output_ << "  popq %r9\n  popq %r8\n  popq %r11\n  popq %r10\n";
             storeFrom(RAX, instr.dst, func, ra);
             break;
         }
@@ -560,7 +571,9 @@ void CodeGenerator::emitInstr(const IRInstr& instr, IRFunction& func,
             loadInto(instr.operands[0], RSI, func, ra);
             output_ << "  leaq .Lfmt_int(%rip), %rdi\n";
             output_ << "  xorl %eax, %eax\n";
+            output_ << "  pushq %r10\n  pushq %r11\n  pushq %r8\n  pushq %r9\n";
             output_ << "  call printf\n";
+            output_ << "  popq %r9\n  popq %r8\n  popq %r11\n  popq %r10\n";
             break;
         }
 
@@ -568,14 +581,18 @@ void CodeGenerator::emitInstr(const IRInstr& instr, IRFunction& func,
             loadInto(instr.operands[0], RSI, func, ra);
             output_ << "  leaq .Lfmt_str(%rip), %rdi\n";
             output_ << "  xorl %eax, %eax\n";
+            output_ << "  pushq %r10\n  pushq %r11\n  pushq %r8\n  pushq %r9\n";
             output_ << "  call printf\n";
+            output_ << "  popq %r9\n  popq %r8\n  popq %r11\n  popq %r10\n";
             break;
         }
 
         case PRINT_NEWLINE: {
             output_ << "  leaq .Lfmt_nl(%rip), %rdi\n";
             output_ << "  xorl %eax, %eax\n";
+            output_ << "  pushq %r10\n  pushq %r11\n  pushq %r8\n  pushq %r9\n";
             output_ << "  call printf\n";
+            output_ << "  popq %r9\n  popq %r8\n  popq %r11\n  popq %r10\n";
             break;
         }
 
